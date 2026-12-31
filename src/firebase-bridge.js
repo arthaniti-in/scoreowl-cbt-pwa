@@ -1,4 +1,4 @@
-globalThis.__app_id = import.meta.env.VITE_APP_ID || 'scoreowl-pwa';
+globalThis.__app_id = import.meta.env.VITE_APP_ID || 'scoreowl-cbt';
 globalThis.__firebase_config = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
   authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN,
