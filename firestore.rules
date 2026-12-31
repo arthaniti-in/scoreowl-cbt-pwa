@@ -1,0 +1,63 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && request.auth.token.email in [
+        'mrout.official@gmail.com'
+      ];
+    }
+
+    // Global Branding, Logo, Colors, UPI, Pricing & Coupons
+    match /artifacts/{appId}/public/data/settings/{docId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // Published Excel Mock Tests
+    match /artifacts/{appId}/public/data/mocks/{mockId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // UPI Orders & UTR Submissions
+    match /artifacts/{appId}/public/data/payments/{paymentId} {
+      // Students can only read their own orders; Admin reads all
+      allow read: if isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid);
+      // Students can ONLY create pending orders for themselves
+      allow create: if isSignedIn()
+                    && request.resource.data.uid == request.auth.uid
+                    && request.resource.data.status == 'pending';
+      // Only Admin can approve/reject orders
+      allow update, delete: if isAdmin();
+    }
+
+    // Public Student Directory & Pass Pro Entitlements
+    match /artifacts/{appId}/public/data/students/{uid} {
+      allow read: if isAdmin() || (isSignedIn() && request.auth.uid == uid);
+      // Students cannot set isPro = true or inject unlockedMocks
+      allow create: if isAdmin() || (
+        isSignedIn()
+        && request.auth.uid == uid
+        && request.resource.data.get('isPro', false) == false
+        && request.resource.data.get('unlockedMocks', []).size() == 0
+      );
+      allow update: if isAdmin() || (
+        isSignedIn()
+        && request.auth.uid == uid
+        && request.resource.data.get('isPro', false) == resource.data.get('isPro', false)
+        && request.resource.data.get('unlockedMocks', []) == resource.data.get('unlockedMocks', [])
+      );
+      allow delete: if isAdmin();
+    }
+
+    // Private Student Profile & Exam History
+    match /artifacts/{appId}/users/{uid}/{document=**} {
+      allow read, write: if isAdmin() || (isSignedIn() && request.auth.uid == uid);
+    }
+  }
+}
