@@ -26,20 +26,16 @@ service cloud.firestore {
 
     // UPI Orders & UTR Submissions
     match /artifacts/{appId}/public/data/payments/{paymentId} {
-      // Students can only read their own orders; Admin reads all
       allow read: if isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid);
-      // Students can ONLY create pending orders for themselves
       allow create: if isSignedIn()
                     && request.resource.data.uid == request.auth.uid
                     && request.resource.data.status == 'pending';
-      // Only Admin can approve/reject orders
       allow update, delete: if isAdmin();
     }
 
     // Public Student Directory & Pass Pro Entitlements
     match /artifacts/{appId}/public/data/students/{uid} {
       allow read: if isAdmin() || (isSignedIn() && request.auth.uid == uid);
-      // Students cannot set isPro = true or inject unlockedMocks
       allow create: if isAdmin() || (
         isSignedIn()
         && request.auth.uid == uid
@@ -58,6 +54,19 @@ service cloud.firestore {
     // Private Student Profile & Exam History
     match /artifacts/{appId}/users/{uid}/{document=**} {
       allow read, write: if isAdmin() || (isSignedIn() && request.auth.uid == uid);
+    }
+
+    // Added: Referral / Mobile-Verification Coupon Codes
+    match /coupons/{code} {
+      allow read: if isSignedIn();
+      allow write: if isAdmin();
+    }
+
+    // Added: Optional top-level Trial/Mock Attempts (if used)
+    match /attempts/{docId} {
+      allow create: if isSignedIn() && request.resource.data.uid == request.auth.uid;
+      allow read: if isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid);
+      allow update, delete: if isAdmin();
     }
   }
 }
