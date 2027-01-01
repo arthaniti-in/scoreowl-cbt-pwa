@@ -1,11 +1,14 @@
-import './firebase-bridge.js';
-import React from 'react';
-import ReactDOM from 'react-dom/client';
-import './index.css';
-import App from './App.jsx';
+import React from "react";
+import ReactDOM from "react-dom/client";
+import "./index.css";
+import App from "./App.jsx";
+import ScoreOwlPortalEntry from "./components/ScoreOwlPortalEntry.jsx";
 
-ReactDOM.createRoot(document.getElementById('root')).render(
+const isPortalView =
+  new URLSearchParams(window.location.search).get("portal") === "1";
+
+ReactDOM.createRoot(document.getElementById("root")).render(
   <React.StrictMode>
-    <App />
+    {isPortalView ? <ScoreOwlPortalEntry /> : <App />}
   </React.StrictMode>
 );
