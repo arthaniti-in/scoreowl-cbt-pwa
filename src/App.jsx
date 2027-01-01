@@ -76,6 +76,7 @@ import {
   XCircle,
   Zap
 } from 'lucide-react';
+import ScoreOwlPortalEntry from './components/ScoreOwlPortalEntry';
 
 // ============================================================================
 // FIREBASE INITIALIZATION (Supports both .env and firebase-bridge.js)
