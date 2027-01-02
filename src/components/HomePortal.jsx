@@ -517,4 +517,72 @@ export default function HomePortal({
                 </thead>
                 <tbody>
                   {trialAnalytics.rows.map((r) => (
-                    <tr key={r.sub} className="border-b bo
+                    <tr key={r.sub} className="border-b border-[var(--border)]">
+                      <td className="py-1.5 font-semibold">{r.sub}</td>
+                      <td className="py-1.5 text-emerald-600">{r.correct}</td>
+                      <td className="py-1.5 text-rose-600">{r.wrong}</td>
+                      <td className="py-1.5">{r.skipped}</td>
+                      <td className="py-1.5 font-bold">{r.score}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <p className="p-2.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/40">{trialAnalytics.advice}</p>
+          </div>
+        )}
+      </section>
+
+      {/* Forthcoming Competitives (Tabular) */}
+      <section className="so-card p-4 space-y-2">
+        <h2 className="font-bold text-base">Forthcoming Competitive Exams (2027)</h2>
+        <div className="overflow-x-auto">
+          <table className="w-full text-xs border-collapse">
+            <thead>
+              <tr className="border-b border-[var(--border)] text-left">
+                <th className="py-2">Exam</th>
+                <th className="py-2">Apply Date</th>
+                <th className="py-2">Exam Date</th>
+              </tr>
+            </thead>
+            <tbody>
+              {EXAM_SCHEDULE_2027.map((row) => (
+                <tr
+                  key={row.exam}
+                  onClick={() => window.open(row.officialUrl, "_blank", "noopener,noreferrer")}
+                  className="border-b border-[var(--border)] cursor-pointer hover:bg-indigo-500/10"
+                >
+                  <td className="py-2 font-semibold text-indigo-600 underline">{row.exam}</td>
+                  <td className="py-2">{row.applyDate}</td>
+                  <td className="py-2">{row.examDate}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {/* Companion PWAs (Only ArthaNiti & Dukaan School Ki) */}
+      <section className="so-card p-4 space-y-2">
+        <h2 className="font-bold text-base">Companion PWAs</h2>
+        <div className="grid grid-cols-2 gap-2.5">
+          {COMPANION_APPS.map((app) => (
+            <a
+              key={app.id}
+              href={app.url}
+              target="_blank"
+              rel="noreferrer"
+              className="p-3 rounded-xl border border-[var(--border)] flex items-center gap-2.5"
+            >
+              <img src={app.favicon} alt={app.name} className="w-7 h-7 rounded-md bg-white shrink-0" />
+              <div className="min-w-0">
+                <div className="text-xs font-bold truncate">{app.name}</div>
+                <div className="text-[11px] opacity-70 truncate">{app.subtitle}</div>
+              </div>
+            </a>
+          ))}
+        </div>
+      </section>
+    </div>
+  );
+}
