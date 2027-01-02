@@ -1,9 +1,12 @@
 import React, { useEffect, useMemo, useState } from "react";
+import { onAuthStateChanged } from "firebase/auth";
 import {
   COMPANION_APPS,
   EXAM_SCHEDULE_2027,
-  TRIAL_CBT_QUESTIONS
+  TRIAL_CBT_20_QUESTIONS
 } from "../data/examsAndApps";
+
+const SUBJECTS = ["English", "GK", "Quant", "Reasoning"];
 
 export default function HomePortal({
   auth,
@@ -16,26 +19,28 @@ export default function HomePortal({
   const [deferredPrompt, setDeferredPrompt] = useState(null);
   const [isInstalled, setIsInstalled] = useState(false);
 
-  const [mode, setMode] = useState("login"); // "login" | "register"
-  const [form, setForm] = useState({
-    name: "",
-    email: "",
-    mobile: "",
-    dob: "",
-    password: ""
-  });
+  // Auth & standby fix
+  const [activeUser, setActiveUser] = useState(null);
+  const [tab, setTab] = useState("login"); // "login" | "register"
+  const [loginId, setLoginId] = useState(""); // email or mobile (*)
+  const [password, setPassword] = useState("");
+  const [regForm, setRegForm] = useState({ name: "", email: "", mobile: "", dob: "", password: "" });
   const [statusMsg, setStatusMsg] = useState("");
 
-  // OTP state: email OTP + manual mobile OTP (no expiry)
+  // OTP state (email + manual non-expiring mobile)
+  const [showOtpBox, setShowOtpBox] = useState(false);
   const [emailOtpSent, setEmailOtpSent] = useState("");
   const [emailOtpInput, setEmailOtpInput] = useState("");
   const [emailVerified, setEmailVerified] = useState(false);
   const [mobileOtpInput, setMobileOtpInput] = useState("");
   const [mobileVerified, setMobileVerified] = useState(false);
 
-  // 5-question trial CBT state
+  // 20-Q Trial CBT modal state
+  const [trialStage, setTrialStage] = useState("idle"); // "idle" | "instructions" | "exam" | "result"
+  const [qIdx, setQIdx] = useState(0);
   const [answers, setAnswers] = useState({});
-  const [submitted, setSubmitted] = useState(false);
+  const [marked, setMarked] = useState({});
+  const [agreeRules, setAgreeRules] = useState(false);
 
   useEffect(() => {
     const standalone =
@@ -53,38 +58,57 @@ export default function HomePortal({
     };
     window.addEventListener("beforeinstallprompt", onBeforeInstall);
     window.addEventListener("appinstalled", onInstalled);
+
+    const unsub = auth
+      ? onAuthStateChanged(auth, (u) => {
+          setActiveUser(u || null);
+        })
+      : () => {};
+
     return () => {
       window.removeEventListener("beforeinstallprompt", onBeforeInstall);
       window.removeEventListener("appinstalled", onInstalled);
+      unsub();
     };
-  }, []);
+  }, [auth]);
 
-  const handleInstallClick = async () => {
+  const handleInstall = async () => {
     if (!deferredPrompt) return;
     deferredPrompt.prompt();
-    const res = await deferredPrompt.userChoice;
-    if (res.outcome === "accepted") setIsInstalled(true);
+    const choice = await deferredPrompt.userChoice;
+    if (choice.outcome === "accepted") setIsInstalled(true);
     setDeferredPrompt(null);
   };
 
-  const handleAuthSubmit = async (e) => {
+  const handleShortLogin = async (e) => {
+    e.preventDefault();
+    setStatusMsg("");
+    const id = loginId.trim();
+    if (!id.includes("@")) {
+      setStatusMsg("Use your registered email with password to sign in (or verify mobile via OTP).");
+      return;
+    }
+    try {
+      await signInWithEmailAndPassword(auth, id, password);
+      setStatusMsg("Signed in. Redirecting to ScoreOwl CBT...");
+    } catch (err) {
+      setStatusMsg(err.message || "Sign in failed.");
+    }
+  };
+
+  const handleRegister = async (e) => {
     e.preventDefault();
     setStatusMsg("");
     try {
-      if (mode === "register") {
-        await createUserWithEmailAndPassword(auth, form.email, form.password);
-        setStatusMsg("Account created. Verify Email OTP below (5 free sets unlocked on verify).");
-      } else {
-        await signInWithEmailAndPassword(auth, form.email, form.password);
-        setStatusMsg("Signed in.");
-      }
+      await createUserWithEmailAndPassword(auth, regForm.email.trim(), regForm.password);
+      setShowOtpBox(true);
+      setStatusMsg("Registered. Verify Email OTP (+5 sets) and Mobile OTP (+5 sets, no expiry).");
     } catch (err) {
-      setStatusMsg(err.message || "Authentication failed.");
+      setStatusMsg(err.message || "Registration failed.");
     }
   };
 
   const handleGoogle = async () => {
-    setStatusMsg("");
     try {
       await signInWithPopup(auth, googleProvider);
       setStatusMsg("Signed in with Google.");
@@ -94,86 +118,89 @@ export default function HomePortal({
   };
 
   const handleForgotPassword = async () => {
-    if (!form.email) {
-      setStatusMsg("Enter your Email Address first to receive a reset link.");
+    const targetEmail = (tab === "login" ? loginId : regForm.email).trim();
+    if (!targetEmail.includes("@")) {
+      setStatusMsg("Enter your Email Address first to reset password.");
       return;
     }
     try {
-      await sendPasswordResetEmail(auth, form.email);
+      await sendPasswordResetEmail(auth, targetEmail);
       setStatusMsg("Password reset email sent.");
     } catch (err) {
       setStatusMsg(err.message || "Could not send reset email.");
     }
   };
 
-  const sendDemoEmailOtp = () => {
+  const sendEmailOtp = () => {
     const code = String(Math.floor(100000 + Math.random() * 900000));
     setEmailOtpSent(code);
-    setStatusMsg(`Email OTP generated for testing: ${code} (no expiry).`);
+    setStatusMsg(`Demo Email OTP: ${code} (no expiry; wire Apps Script/email sender for prod).`);
   };
 
   const verifyEmailOtp = () => {
     if (emailOtpInput.trim() && emailOtpInput.trim() === emailOtpSent) {
       setEmailVerified(true);
-      setStatusMsg("Email verified (+5 free sets credit).");
+      setStatusMsg("Email verified (+5 free sets).");
     } else {
       setStatusMsg("Email OTP does not match.");
     }
   };
 
-  const verifyManualMobileOtp = () => {
-    // Manual OTP issued by admin; no lapse/expiry check
+  const verifyMobileOtp = () => {
     if (mobileOtpInput.trim().length >= 4) {
       setMobileVerified(true);
-      setStatusMsg("Mobile manually verified (+5 free sets credit, no expiry).");
+      setStatusMsg("Mobile verified manually (+5 free sets, no expiry).");
     } else {
-      setStatusMsg("Enter the manual OTP code provided by admin.");
+      setStatusMsg("Enter admin manual mobile OTP.");
     }
   };
 
-  const trialReport = useMemo(() => {
-    let correct = 0;
-    let wrong = 0;
-    const bySubject = {};
-    for (const q of TRIAL_CBT_QUESTIONS) {
-      if (!bySubject[q.subject]) bySubject[q.subject] = { total: 0, right: 0 };
-      bySubject[q.subject].total += 1;
-      const picked = answers[q.id];
-      if (picked === undefined) continue;
-      if (picked === q.correctIndex) {
-        correct += 1;
-        bySubject[q.subject].right += 1;
-      } else {
-        wrong += 1;
+  const trialAnalytics = useMemo(() => {
+    const rows = SUBJECTS.map((sub) => {
+      const qs = TRIAL_CBT_20_QUESTIONS.filter((q) => q.subject === sub);
+      let correct = 0;
+      let wrong = 0;
+      let skipped = 0;
+      for (const q of qs) {
+        const picked = answers[q.id];
+        if (picked === undefined) skipped += 1;
+        else if (picked === q.correctIndex) correct += 1;
+        else wrong += 1;
       }
-    }
-    const attempted = correct + wrong;
-    const accuracy = attempted ? Math.round((correct / attempted) * 100) : 0;
-    const weakest = Object.entries(bySubject)
-      .filter(([, v]) => v.right < v.total)
-      .map(([k]) => k);
-    const suggestion =
+      const score = Number((correct * 1 - wrong * 0.25).toFixed(2));
+      return { sub, total: qs.length, correct, wrong, skipped, score };
+    });
+    const totalCorrect = rows.reduce((a, r) => a + r.correct, 0);
+    const totalWrong = rows.reduce((a, r) => a + r.wrong, 0);
+    const totalSkipped = rows.reduce((a, r) => a + r.skipped, 0);
+    const netScore = Number((totalCorrect * 1 - totalWrong * 0.25).toFixed(2));
+    const attempted = totalCorrect + totalWrong;
+    const accuracy = attempted ? Math.round((totalCorrect / attempted) * 100) : 0;
+    const weakest = rows.filter((r) => r.wrong > 0 || r.skipped >= 2).map((r) => r.sub);
+    const advice =
       weakest.length === 0
-        ? "Strong baseline across all sections. Move to a 100Q timed CBT."
-        : `Focus next on ${weakest.join(" & ")} using 2-pass elimination and 1-min concept cards.`;
-    return { correct, wrong, attempted, accuracy, bySubject, suggestion };
+        ? "High accuracy across all 4 sections. Move to a full 100Q CBT."
+        : `Prioritize ${weakest.join(", ")} with 2-pass elimination before attempting paid sets.`;
+    return { rows, totalCorrect, totalWrong, totalSkipped, netScore, accuracy, advice };
   }, [answers]);
 
+  const currentQ = TRIAL_CBT_20_QUESTIONS[qIdx];
+
   return (
-    <div className="max-w-xl mx-auto px-4 pt-3 space-y-5">
-      {/* Top Bar: Install button hidden automatically when installed */}
+    <div className="max-w-xl mx-auto px-4 pt-3 space-y-4">
+      {/* Top Install Header (hides when installed) */}
       <header className="so-card px-4 py-3 flex items-center justify-between">
         <div className="flex items-center gap-2.5">
           <img src="/pwa-192x192.png" alt="ScoreOwl" className="w-9 h-9 rounded-xl" />
           <div>
             <div className="font-bold leading-tight">ScoreOwl CBT</div>
-            <div className="text-xs opacity-70">Free quota up to 20 sets</div>
+            <div className="text-xs opacity-70">Free up to 20 sets</div>
           </div>
         </div>
         {!isInstalled && (
           <button
             type="button"
-            onClick={handleInstallClick}
+            onClick={handleInstall}
             className="px-3.5 py-1.5 rounded-xl bg-indigo-600 text-white text-sm font-semibold"
           >
             Install App
@@ -181,23 +208,47 @@ export default function HomePortal({
         )}
       </header>
 
-      {/* Auth & Profile Card */}
-      <section className="so-card p-4 space-y-3">
-        <div className="flex gap-2">
+      {/* Standby Banner + Continue Button (fixes frozen "Logged In" screen) */}
+      {activeUser && (
+        <div className="so-card p-3.5 flex items-center justify-between gap-2 border-emerald-500">
+          <div className="text-xs">
+            <div className="font-bold text-emerald-600">Logged In</div>
+            <div className="opacity-75 truncate">{activeUser.email}</div>
+          </div>
           <button
             type="button"
-            onClick={() => setMode("login")}
-            className={`flex-1 py-2 rounded-xl text-sm font-semibold border ${
-              mode === "login" ? "bg-indigo-600 text-white border-indigo-600" : "border-[var(--border)]"
+            onClick={() => {
+              const url = new URL(window.location.href);
+              url.searchParams.delete("portal");
+              window.location.replace(url.toString());
+            }}
+            className="px-3.5 py-2 rounded-xl bg-indigo-600 text-white text-xs font-semibold"
+          >
+            Open CBT App →
+          </button>
+        </div>
+      )}
+
+      {/* Auth Card: Short Login OR Full Register */}
+      <section className="so-card p-4 space-y-3">
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={() => setTab("login")}
+            className={`py-2 rounded-xl text-sm font-semibold border ${
+              tab === "login" ? "bg-indigo-600 text-white border-indigo-600" : "border-[var(--border)]"
             }`}
           >
             Login
           </button>
           <button
             type="button"
-            onClick={() => setMode("register")}
-            className={`flex-1 py-2 rounded-xl text-sm font-semibold border ${
-              mode === "register" ? "bg-indigo-600 text-white border-indigo-600" : "border-[var(--border)]"
+            onClick={() => {
+              setTab("register");
+              setShowOtpBox(true);
+            }}
+            className={`py-2 rounded-xl text-sm font-semibold border ${
+              tab === "register" ? "bg-indigo-600 text-white border-indigo-600" : "border-[var(--border)]"
             }`}
           >
             Register
@@ -207,214 +258,263 @@ export default function HomePortal({
         <button
           type="button"
           onClick={handleGoogle}
-          className="w-full py-2.5 rounded-xl border border-[var(--border)] font-semibold text-sm"
+          className="w-full py-2.5 rounded-xl border border-[var(--border)] text-sm font-semibold"
         >
           Continue with Google
         </button>
 
-        <form onSubmit={handleAuthSubmit} className="space-y-2.5">
-          <input
-            className="so-input"
-            placeholder="Full Name"
-            value={form.name}
-            onChange={(e) => setForm({ ...form, name: e.target.value })}
-            required={mode === "register"}
-          />
-          <input
-            type="email"
-            className="so-input"
-            placeholder="Email Address"
-            value={form.email}
-            onChange={(e) => setForm({ ...form, email: e.target.value })}
-            required
-          />
-          <div className="grid grid-cols-2 gap-2">
+        {tab === "login" ? (
+          <form onSubmit={handleShortLogin} className="space-y-2.5">
             <input
-              type="tel"
               className="so-input"
-              placeholder="Mobile Number"
-              value={form.mobile}
-              onChange={(e) => setForm({ ...form, mobile: e.target.value })}
+              placeholder="Email or Mobile *"
+              value={loginId}
+              onChange={(e) => setLoginId(e.target.value)}
+              required
             />
             <input
-              type="date"
+              type="password"
               className="so-input"
-              aria-label="Date of Birth"
-              value={form.dob}
-              onChange={(e) => setForm({ ...form, dob: e.target.value })}
+              placeholder="Password *"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              required
             />
-          </div>
-          <input
-            type="password"
-            className="so-input"
-            placeholder="Password (min 6 chars)"
-            value={form.password}
-            onChange={(e) => setForm({ ...form, password: e.target.value })}
-            required
-          />
-          <div className="flex items-center justify-between gap-2">
-            <button
-              type="submit"
-              className="flex-1 py-2.5 rounded-xl bg-indigo-600 text-white font-semibold text-sm"
-            >
-              {mode === "register" ? "Create Account" : "Sign In"}
+            <div className="flex items-center justify-between text-xs">
+              <span className={!mobileVerified ? "otp-blink text-amber-600 font-semibold" : "text-emerald-600 font-semibold"}>
+                {mobileVerified ? "Mobile Verified" : "Mobile Pending OTP"}
+              </span>
+              <button type="button" onClick={handleForgotPassword} className="underline opacity-80">
+                Forgot Password
+              </button>
+            </div>
+            <button type="submit" className="w-full py-2.5 rounded-xl bg-indigo-600 text-white text-sm font-semibold">
+              Sign In
             </button>
-            <button
-              type="button"
-              onClick={handleForgotPassword}
-              className="text-xs underline opacity-80 px-2"
-            >
-              Forgot Password
-            </button>
-          </div>
-        </form>
-
-        {/* OTP Verification Box (Email OTP + Deferred Manual Mobile OTP, No Expiry) */}
-        <div className="pt-2 border-t border-[var(--border)] space-y-2.5">
-          <div className="text-xs font-semibold uppercase tracking-wide opacity-75">
-            OTP Verification (No Expiry)
-          </div>
-          <div className="flex gap-2">
+          </form>
+        ) : (
+          <form onSubmit={handleRegister} className="space-y-2.5">
             <input
-              className="so-input flex-1"
-              placeholder="Email OTP"
-              value={emailOtpInput}
-              onChange={(e) => setEmailOtpInput(e.target.value)}
+              className="so-input"
+              placeholder="Full Name *"
+              value={regForm.name}
+              onChange={(e) => setRegForm({ ...regForm, name: e.target.value })}
+              required
             />
-            <button
-              type="button"
-              onClick={sendDemoEmailOtp}
-              className="px-3 rounded-xl border border-[var(--border)] text-xs font-semibold"
-            >
-              Send
-            </button>
-            <button
-              type="button"
-              onClick={verifyEmailOtp}
-              className="px-3 rounded-xl bg-emerald-600 text-white text-xs font-semibold"
-            >
-              {emailVerified ? "Verified" : "Verify"}
-            </button>
-          </div>
-          <div className="flex gap-2">
+            <div className="flex gap-2">
+              <input
+                type="email"
+                className="so-input flex-1"
+                placeholder="Email *"
+                value={regForm.email}
+                onChange={(e) => setRegForm({ ...regForm, email: e.target.value })}
+                required
+              />
+              <button
+                type="button"
+                onClick={() => setShowOtpBox((v) => !v)}
+                className="px-3 rounded-xl border border-[var(--border)] text-xs font-semibold shrink-0"
+              >
+                OTP →
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <input
+                type="tel"
+                className="so-input"
+                placeholder="Mobile *"
+                value={regForm.mobile}
+                onChange={(e) => setRegForm({ ...regForm, mobile: e.target.value })}
+                required
+              />
+              <input
+                type="date"
+                className="so-input"
+                value={regForm.dob}
+                onChange={(e) => setRegForm({ ...regForm, dob: e.target.value })}
+                required
+              />
+            </div>
             <input
-              className="so-input flex-1"
-              placeholder="Mobile Manual OTP (Admin code)"
-              value={mobileOtpInput}
-              onChange={(e) => setMobileOtpInput(e.target.value)}
+              type="password"
+              className="so-input"
+              placeholder="Password (min 6 chars) *"
+              value={regForm.password}
+              onChange={(e) => setRegForm({ ...regForm, password: e.target.value })}
+              required
             />
-            <button
-              type="button"
-              onClick={verifyManualMobileOtp}
-              className="px-3 rounded-xl bg-amber-600 text-white text-xs font-semibold"
-            >
-              {mobileVerified ? "Verified" : "Verify Mobile"}
+            <button type="submit" className="w-full py-2.5 rounded-xl bg-indigo-600 text-white text-sm font-semibold">
+              Create Account
             </button>
-          </div>
-        </div>
+          </form>
+        )}
 
-        {statusMsg && <p className="text-xs text-indigo-500 font-medium">{statusMsg}</p>}
-      </section>
-
-      {/* Bottom Portion: 5-Question Trial CBT Without Login */}
-      <section className="so-card p-4 space-y-3">
-        <div className="flex items-center justify-between">
-          <h2 className="font-bold text-base">Take Trial CBT (No Login)</h2>
-          <span className="text-xs px-2 py-0.5 rounded-full border border-[var(--border)]">
-            5 Questions
-          </span>
-        </div>
-
-        {TRIAL_CBT_QUESTIONS.map((q, idx) => (
-          <div key={q.id} className="p-3 rounded-xl border border-[var(--border)] space-y-2">
-            <div className="text-xs opacity-70">
-              Q{idx + 1} · {q.subject} · {q.topic}
+        {showOtpBox && (
+          <div className="pt-2 border-t border-[var(--border)] space-y-2 text-xs">
+            <div className="flex gap-2">
+              <input
+                className="so-input flex-1"
+                placeholder="Email OTP"
+                value={emailOtpInput}
+                onChange={(e) => setEmailOtpInput(e.target.value)}
+              />
+              <button type="button" onClick={sendEmailOtp} className="px-3 rounded-xl border border-[var(--border)] font-semibold">
+                Send
+              </button>
+              <button type="button" onClick={verifyEmailOtp} className="px-3 rounded-xl bg-emerald-600 text-white font-semibold">
+                {emailVerified ? "OK" : "Verify"}
+              </button>
             </div>
-            <div className="text-sm font-medium">{q.question}</div>
-            <div className="grid grid-cols-2 gap-1.5">
-              {q.options.map((opt, oIdx) => {
-                const active = answers[q.id] === oIdx;
-                return (
-                  <button
-                    key={opt}
-                    type="button"
-                    onClick={() => setAnswers({ ...answers, [q.id]: oIdx })}
-                    className={`text-left text-xs p-2 rounded-lg border ${
-                      active ? "bg-indigo-600 text-white border-indigo-600" : "border-[var(--border)]"
-                    }`}
-                  >
-                    {opt}
-                  </button>
-                );
-              })}
+            <div className="flex gap-2">
+              <input
+                className="so-input flex-1"
+                placeholder="Mobile Manual OTP (No expiry)"
+                value={mobileOtpInput}
+                onChange={(e) => setMobileOtpInput(e.target.value)}
+              />
+              <button type="button" onClick={verifyMobileOtp} className="px-3 rounded-xl bg-amber-600 text-white font-semibold">
+                {mobileVerified ? "OK" : "Verify"}
+              </button>
             </div>
-          </div>
-        ))}
-
-        <button
-          type="button"
-          onClick={() => setSubmitted(true)}
-          className="w-full py-2.5 rounded-xl bg-slate-900 text-white dark:bg-indigo-600 font-semibold text-sm"
-        >
-          Submit Trial & View Analytics
-        </button>
-
-        {submitted && (
-          <div className="p-3 rounded-xl border border-[var(--border)] space-y-1.5 text-xs">
-            <div className="font-bold text-sm">
-              Score: {trialReport.correct}/5 · Accuracy: {trialReport.accuracy}% · Wrong: {trialReport.wrong}
-            </div>
-            <p className="opacity-85">{trialReport.suggestion}</p>
           </div>
         )}
+
+        {statusMsg && <p className="text-xs text-indigo-600 font-medium">{statusMsg}</p>}
       </section>
 
-      {/* Forthcoming Competitive Exam / Apply Dates */}
-      <section className="so-card p-4 space-y-2.5">
-        <h2 className="font-bold text-base">Forthcoming Competitive Exams (2027)</h2>
-        {EXAM_SCHEDULE_2027.map((item) => (
-          <a
-            key={item.exam}
-            href={item.officialUrl}
-            target="_blank"
-            rel="noreferrer"
-            className="block p-3 rounded-xl border border-[var(--border)]"
-          >
-            <div className="flex items-center justify-between text-sm font-semibold">
-              <span>{item.exam}</span>
-              <span className="text-xs text-indigo-500">{item.examDate}</span>
-            </div>
-            <div className="text-xs opacity-75 mt-0.5">Apply: {item.applyWindow}</div>
-          </a>
-        ))}
-      </section>
-
-      {/* Companion PWAs with Favicons */}
-      <section className="so-card p-4 space-y-2.5">
-        <h2 className="font-bold text-base">Companion PWAs</h2>
-        <div className="grid grid-cols-2 gap-2.5">
-          {COMPANION_APPS.map((app) => (
-            <a
-              key={app.id}
-              href={app.url}
-              target="_blank"
-              rel="noreferrer"
-              className="p-3 rounded-xl border border-[var(--border)] flex items-center gap-2.5"
+      {/* Trial CBT Box (20Q: 5 Eng, 5 GK, 5 Quant, 5 Reasoning) */}
+      <section className="so-card p-4 space-y-3">
+        <div className="flex items-center justify-between">
+          <div>
+            <h2 className="font-bold text-base">Trial CBT (No Login)</h2>
+            <p className="text-xs opacity-70">20 Qs: 5 Eng, 5 GK, 5 Quant, 5 Reasoning</p>
+          </div>
+          {trialStage === "idle" && (
+            <button
+              type="button"
+              onClick={() => setTrialStage("instructions")}
+              className="px-4 py-2 rounded-xl bg-indigo-600 text-white text-xs font-bold"
             >
-              <img
-                src={app.favicon}
-                alt={app.name}
-                className="w-7 h-7 rounded-md shrink-0 bg-white"
-              />
-              <div className="min-w-0">
-                <div className="text-xs font-bold truncate">{app.name}</div>
-                <div className="text-[11px] opacity-70 truncate">{app.subtitle}</div>
-              </div>
-            </a>
-          ))}
+              &lt;START&gt;
+            </button>
+          )}
         </div>
-      </section>
-    </div>
-  );
-}
 
+        {trialStage === "instructions" && (
+          <div className="p-3 rounded-xl border border-[var(--border)] space-y-2.5 text-xs">
+            <div className="font-bold">Marking Scheme & Instructions</div>
+            <ul className="list-disc pl-4 space-y-1 opacity-85">
+              <li>+1 for correct, −0.25 for wrong, 0 for skipped.</li>
+              <li>Use Mark for Review and Save &amp; Next to navigate all 20 questions.</li>
+            </ul>
+            <label className="flex items-center gap-2">
+              <input type="checkbox" checked={agreeRules} onChange={(e) => setAgreeRules(e.target.checked)} />
+              <span>I accept the CBT rules.</span>
+            </label>
+            <button
+              type="button"
+              disabled={!agreeRules}
+              onClick={() => {
+                setQIdx(0);
+                setTrialStage("exam");
+              }}
+              className="w-full py-2.5 rounded-xl bg-emerald-600 text-white font-bold disabled:opacity-40"
+            >
+              Start 20-Q Trial CBT
+            </button>
+          </div>
+        )}
+
+        {trialStage === "exam" && currentQ && (
+          <div className="p-3 rounded-xl border border-[var(--border)] space-y-3">
+            <div className="flex items-center justify-between text-xs font-semibold">
+              <span>Q{qIdx + 1}/20 · {currentQ.subject} ({currentQ.topic})</span>
+              <span className="text-indigo-600">{marked[currentQ.id] ? "Marked" : "+1 / -0.25"}</span>
+            </div>
+            <p className="text-sm font-medium">{currentQ.question}</p>
+            <div className="grid grid-cols-2 gap-2">
+              {currentQ.options.map((opt, idx) => (
+                <button
+                  key={opt}
+                  type="button"
+                  onClick={() => setAnswers({ ...answers, [currentQ.id]: idx })}
+                  className={`p-2 rounded-lg border text-left text-xs ${
+                    answers[currentQ.id] === idx ? "bg-indigo-600 text-white border-indigo-600" : "border-[var(--border)]"
+                  }`}
+                >
+                  {opt}
+                </button>
+              ))}
+            </div>
+            <div className="flex flex-wrap gap-2 text-xs font-semibold">
+              <button
+                type="button"
+                disabled={qIdx === 0}
+                onClick={() => setQIdx((i) => Math.max(0, i - 1))}
+                className="px-3 py-2 rounded-xl border border-[var(--border)] disabled:opacity-40"
+              >
+                Prev
+              </button>
+              <button
+                type="button"
+                onClick={() => setMarked({ ...marked, [currentQ.id]: !marked[currentQ.id] })}
+                className="px-3 py-2 rounded-xl border border-violet-500 text-violet-600"
+              >
+                Mark for Review
+              </button>
+              {qIdx < TRIAL_CBT_20_QUESTIONS.length - 1 ? (
+                <button
+                  type="button"
+                  onClick={() => setQIdx((i) => i + 1)}
+                  className="flex-1 py-2 rounded-xl bg-indigo-600 text-white"
+                >
+                  Save &amp; Next
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setTrialStage("result")}
+                  className="flex-1 py-2 rounded-xl bg-emerald-600 text-white"
+                >
+                  Submit Trial CBT
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {trialStage === "result" && (
+          <div className="space-y-3 text-xs">
+            <div className="p-3 rounded-xl border border-[var(--border)] flex items-center justify-between">
+              <div>
+                <div className="font-bold text-sm">Net Score: {trialAnalytics.netScore}</div>
+                <div className="opacity-75">
+                  Correct {trialAnalytics.totalCorrect} · Wrong {trialAnalytics.totalWrong} · Skipped {trialAnalytics.totalSkipped} · Acc {trialAnalytics.accuracy}%
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setAnswers({});
+                  setMarked({});
+                  setTrialStage("idle");
+                }}
+                className="px-3 py-1.5 rounded-lg border border-[var(--border)] font-semibold"
+              >
+                Retry
+              </button>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-left">
+                <thead>
+                  <tr className="border-b border-[var(--border)]">
+                    <th className="py-1.5">Subject</th>
+                    <th className="py-1.5">Right</th>
+                    <th className="py-1.5">Wrong</th>
+                    <th className="py-1.5">Skip</th>
+                    <th className="py-1.5">Score</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {trialAnalytics.rows.map((r) => (
+                    <tr key={r.sub} className="border-b bo
